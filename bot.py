@@ -1010,7 +1010,9 @@ async def admin_panel(event):
         "• `/block <@user|id>` — Restrict user from using bot\n"
         "• `/unblock <@user|id>` — Remove restriction\n"
         "• `/blocked` — View blocked users list\n"
-        "• `/allhashes` — View unique tracked hashtags overview"
+        "• `/allhashes` (or `/trackers`) — View all tracked hashes & who is tracking each\n"
+        "• `/allhashes <hash>` — Look up who is tracking a specific hash\n"
+        "• `/userhashes <@user|id>` — View all hashes tracked by a specific user"
     )
     await event.reply(text, parse_mode="md")
 
@@ -1108,16 +1110,140 @@ async def admin_blocked_list(event):
 
     await event.reply(text, parse_mode="md")
 
-@bot_client.on(events.NewMessage(pattern=r"(?i)^/allhashes(?:@\w+)?$"))
+@bot_client.on(events.NewMessage(pattern=r"(?i)^/(?:allhashes|trackers|whostracking)(?:@\w+)?(?:\s+(.+))?$"))
 async def admin_all_hashes(event):
     if event.sender_id not in ADMIN_IDS:
         return
 
-    text = f"🔑 **Active Tracked Hashtags ({len(HASH_CACHE)} unique):**\n\n"
-    for tag_lower, subscribers in list(HASH_CACHE.items())[:30]:
-        text += f"• `{tag_lower}` — {len(subscribers)} subscribers\n"
+    arg = event.pattern_match.group(1)
 
-    await event.reply(text, parse_mode="md")
+    # Pre-fetch user details for quick username and first_name lookup
+    users_map = {u["user_id"]: u for u in users_collection.find()}
+
+    # Specific hash lookup: e.g. /allhashes #BTC or /allhashes BTC
+    if arg and arg.strip():
+        query = arg.strip().lower()
+        target_hashes = [h for h in HASH_CACHE.keys() if h == query or h == f"#{query}" or query in h]
+
+        if not target_hashes:
+            await event.reply(f"ℹ️ No active users are tracking hash matching `{arg.strip()}`.", parse_mode="md")
+            return
+
+        for th in target_hashes[:5]:
+            subscribers = HASH_CACHE[th]
+            h_display = subscribers[0].get("hash", th) if subscribers else th
+            text = f"🔍 **Tracking details for `{h_display}`:**\n"
+            text += f"📊 **Subscribers:** `{len(subscribers)}`\n\n"
+            for s in subscribers:
+                uid = s["user_id"]
+                u_info = users_map.get(uid, {})
+                uname = f"@{u_info['username']}" if u_info.get("username") and u_info["username"] != "NoUsername" else f"ID: `{uid}`"
+                fname = u_info.get("first_name", "")
+                nick = s.get("nickname", "")
+                nick_str = f" | Nick: *{nick}*" if nick else ""
+                text += f"• 👤 {uname}{f' ({fname})' if fname else ''} — ID: `{uid}`{nick_str}\n"
+            await event.reply(text, parse_mode="md")
+        return
+
+    # Overview of all tracked hashes and who is tracking which one
+    if not HASH_CACHE:
+        await event.reply("ℹ️ No active hashes are currently being tracked by any user.", parse_mode="md")
+        return
+
+    total_hashes = len(HASH_CACHE)
+    total_subs = sum(len(v) for v in HASH_CACHE.values())
+
+    header = (
+        f"👑 **Admin: Active Tracked Hashes & Trackers**\n"
+        f"📊 **Unique Hashes:** `{total_hashes}` | **Total Subscriptions:** `{total_subs}`\n\n"
+    )
+
+    entries = []
+    for tag_lower, subscribers in HASH_CACHE.items():
+        h_display = subscribers[0].get("hash", tag_lower) if subscribers else tag_lower
+        entry = f"📌 `{h_display}` ({len(subscribers)} {'user' if len(subscribers) == 1 else 'users'}):\n"
+        for s in subscribers:
+            uid = s["user_id"]
+            u_info = users_map.get(uid, {})
+            uname = f"@{u_info['username']}" if u_info.get("username") and u_info["username"] != "NoUsername" else f"ID: `{uid}`"
+            fname = u_info.get("first_name", "")
+            nick = s.get("nickname", "")
+            nick_str = f" [Nick: {nick}]" if nick else ""
+            entry += f"  └ 👤 {uname}{f' ({fname})' if fname else ''}{nick_str}\n"
+        entry += "\n"
+        entries.append(entry)
+
+    # Chunk into messages <= 3800 characters to prevent Telegram message length limit errors
+    messages = []
+    cur_msg = header
+    for entry in entries:
+        if len(cur_msg) + len(entry) > 3800:
+            messages.append(cur_msg)
+            cur_msg = entry
+        else:
+            cur_msg += entry
+    if cur_msg:
+        messages.append(cur_msg)
+
+    for m in messages:
+        await event.reply(m, parse_mode="md")
+
+@bot_client.on(events.NewMessage(pattern=r"(?i)^/userhashes(?:@\w+)?(?:\s+(.+))?$"))
+async def admin_user_hashes(event):
+    if event.sender_id not in ADMIN_IDS:
+        return
+
+    arg = event.pattern_match.group(1)
+    target = await get_target_user(event, arg)
+    target_id = None
+    target_name = ""
+
+    if target:
+        target_id = target.id
+        target_name = f"@{target.username}" if getattr(target, "username", None) else f"{getattr(target, 'first_name', '')} (ID: `{target.id}`)"
+    elif arg and arg.strip().isdigit():
+        target_id = int(arg.strip())
+        u_doc = users_collection.find_one({"user_id": target_id})
+        if u_doc and u_doc.get("username") and u_doc["username"] != "NoUsername":
+            target_name = f"@{u_doc['username']} (ID: `{target_id}`)"
+        else:
+            target_name = f"ID: `{target_id}`"
+    elif arg and arg.strip().startswith("@"):
+        uname_clean = arg.strip().lstrip("@")
+        u_doc = users_collection.find_one({"username": {"$regex": f"^{re.escape(uname_clean)}$", "$options": "i"}})
+        if u_doc:
+            target_id = u_doc["user_id"]
+            target_name = f"@{u_doc.get('username', uname_clean)} (ID: `{target_id}`)"
+
+    if not target_id:
+        await event.reply("⚠️ Usage: `/userhashes @username` or `/userhashes <user_id>` (or reply to a user).", parse_mode="md")
+        return
+
+    user_docs = list(collection.find({"added_by": target_id}))
+    if not user_docs:
+        await event.reply(f"ℹ️ User {target_name} is currently **not tracking** any hashes.", parse_mode="md")
+        return
+
+    text = f"👤 **Tracked Hashes for {target_name}:**\n📊 Total Tracked: `{len(user_docs)}`\n\n"
+    for d in user_docs:
+        h = d.get("hash", "")
+        nick = d.get("nickname", "")
+        nick_str = f" — Nick: *{nick}*" if nick else ""
+        text += f"• `{h}`{nick_str}\n"
+
+    if len(text) > 3800:
+        lines = text.split("\n")
+        cur = ""
+        for line in lines:
+            if len(cur) + len(line) + 1 > 3800:
+                await event.reply(cur, parse_mode="md")
+                cur = line + "\n"
+            else:
+                cur += line + "\n"
+        if cur:
+            await event.reply(cur, parse_mode="md")
+    else:
+        await event.reply(text, parse_mode="md")
 
 # =========================
 # 📡 ULTRA-FAST CHANNEL LISTENER
