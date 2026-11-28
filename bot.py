@@ -1126,49 +1126,59 @@ async def admin_all_hashes(event):
         target_hashes = [h for h in HASH_CACHE.keys() if h == query or h == f"#{query}" or query in h]
 
         if not target_hashes:
-            await event.reply(f"ℹ️ No active users are tracking hash matching `{arg.strip()}`.", parse_mode="md")
+            await event.reply(f"ℹ️ No active users are tracking hash matching <code>{html.escape(arg.strip())}</code>.", parse_mode="html")
             return
 
         for th in target_hashes[:5]:
             subscribers = HASH_CACHE[th]
             h_display = subscribers[0].get("hash", th) if subscribers else th
-            text = f"🔍 **Tracking details for `{h_display}`:**\n"
-            text += f"📊 **Subscribers:** `{len(subscribers)}`\n\n"
+            text = (
+                f"🔍 <b>Tracking Details:</b>\n"
+                f"📋 <code>{html.escape(h_display)}</code> <i>(Tap to copy)</i>\n\n"
+                f"📊 <b>Subscribers:</b> <code>{len(subscribers)}</code>\n\n"
+            )
             for s in subscribers:
                 uid = s["user_id"]
                 u_info = users_map.get(uid, {})
-                uname = f"@{u_info['username']}" if u_info.get("username") and u_info["username"] != "NoUsername" else f"ID: `{uid}`"
-                fname = u_info.get("first_name", "")
+                uname = f"@{html.escape(u_info['username'])}" if u_info.get("username") and u_info["username"] != "NoUsername" else f"ID: <code>{uid}</code>"
+                fname = html.escape(u_info.get("first_name", ""))
                 nick = s.get("nickname", "")
-                nick_str = f" | Nick: *{nick}*" if nick else ""
-                text += f"• 👤 {uname}{f' ({fname})' if fname else ''} — ID: `{uid}`{nick_str}\n"
-            await event.reply(text, parse_mode="md")
+                nick_str = f" | Nick: <i>{html.escape(nick)}</i>" if nick else ""
+                text += f"• 👤 {uname}{f' ({fname})' if fname else ''} — <code>{uid}</code>{nick_str}\n"
+            await event.reply(text, parse_mode="html")
         return
 
     # Overview of all tracked hashes and who is tracking which one
     if not HASH_CACHE:
-        await event.reply("ℹ️ No active hashes are currently being tracked by any user.", parse_mode="md")
+        await event.reply("ℹ️ No active hashes are currently being tracked by any user.", parse_mode="html")
         return
 
     total_hashes = len(HASH_CACHE)
     total_subs = sum(len(v) for v in HASH_CACHE.values())
 
     header = (
-        f"👑 **Admin: Active Tracked Hashes & Trackers**\n"
-        f"📊 **Unique Hashes:** `{total_hashes}` | **Total Subscriptions:** `{total_subs}`\n\n"
+        f"👑 <b>Admin: Active Tracked Hashes & Trackers</b>\n"
+        f"📊 <b>Unique Hashes:</b> <code>{total_hashes}</code>  •  <b>Subscriptions:</b> <code>{total_subs}</code>\n"
+        f"<i>💡 Tap any hash below to copy it instantly.</i>\n\n"
     )
 
     entries = []
     for tag_lower, subscribers in HASH_CACHE.items():
         h_display = subscribers[0].get("hash", tag_lower) if subscribers else tag_lower
-        entry = f"📌 `{h_display}` ({len(subscribers)} {'user' if len(subscribers) == 1 else 'users'}):\n"
+        user_count_str = f"{len(subscribers)} user" if len(subscribers) == 1 else f"{len(subscribers)} users"
+
+        # Standalone tap-to-copy code block on its own line
+        entry = (
+            f"📌 <b>Hash:</b> ({user_count_str})\n"
+            f"<code>{html.escape(h_display)}</code>\n"
+        )
         for s in subscribers:
             uid = s["user_id"]
             u_info = users_map.get(uid, {})
-            uname = f"@{u_info['username']}" if u_info.get("username") and u_info["username"] != "NoUsername" else f"ID: `{uid}`"
-            fname = u_info.get("first_name", "")
+            uname = f"@{html.escape(u_info['username'])}" if u_info.get("username") and u_info["username"] != "NoUsername" else f"ID: <code>{uid}</code>"
+            fname = html.escape(u_info.get("first_name", ""))
             nick = s.get("nickname", "")
-            nick_str = f" [Nick: {nick}]" if nick else ""
+            nick_str = f" [Nick: {html.escape(nick)}]" if nick else ""
             entry += f"  └ 👤 {uname}{f' ({fname})' if fname else ''}{nick_str}\n"
         entry += "\n"
         entries.append(entry)
@@ -1186,7 +1196,7 @@ async def admin_all_hashes(event):
         messages.append(cur_msg)
 
     for m in messages:
-        await event.reply(m, parse_mode="md")
+        await event.reply(m, parse_mode="html")
 
 @bot_client.on(events.NewMessage(pattern=r"(?i)^/userhashes(?:@\w+)?(?:\s+(.+))?$"))
 async def admin_user_hashes(event):
@@ -1200,50 +1210,54 @@ async def admin_user_hashes(event):
 
     if target:
         target_id = target.id
-        target_name = f"@{target.username}" if getattr(target, "username", None) else f"{getattr(target, 'first_name', '')} (ID: `{target.id}`)"
+        target_name = f"@{html.escape(target.username)}" if getattr(target, "username", None) else f"{html.escape(getattr(target, 'first_name', ''))} (ID: <code>{target.id}</code>)"
     elif arg and arg.strip().isdigit():
         target_id = int(arg.strip())
         u_doc = users_collection.find_one({"user_id": target_id})
         if u_doc and u_doc.get("username") and u_doc["username"] != "NoUsername":
-            target_name = f"@{u_doc['username']} (ID: `{target_id}`)"
+            target_name = f"@{html.escape(u_doc['username'])} (ID: <code>{target_id}</code>)"
         else:
-            target_name = f"ID: `{target_id}`"
+            target_name = f"ID: <code>{target_id}</code>"
     elif arg and arg.strip().startswith("@"):
         uname_clean = arg.strip().lstrip("@")
         u_doc = users_collection.find_one({"username": {"$regex": f"^{re.escape(uname_clean)}$", "$options": "i"}})
         if u_doc:
             target_id = u_doc["user_id"]
-            target_name = f"@{u_doc.get('username', uname_clean)} (ID: `{target_id}`)"
+            target_name = f"@{html.escape(u_doc.get('username', uname_clean))} (ID: <code>{target_id}</code>)"
 
     if not target_id:
-        await event.reply("⚠️ Usage: `/userhashes @username` or `/userhashes <user_id>` (or reply to a user).", parse_mode="md")
+        await event.reply("⚠️ Usage: <code>/userhashes @username</code> or <code>/userhashes &lt;user_id&gt;</code> (or reply to a user).", parse_mode="html")
         return
 
     user_docs = list(collection.find({"added_by": target_id}))
     if not user_docs:
-        await event.reply(f"ℹ️ User {target_name} is currently **not tracking** any hashes.", parse_mode="md")
+        await event.reply(f"ℹ️ User {target_name} is currently <b>not tracking</b> any hashes.", parse_mode="html")
         return
 
-    text = f"👤 **Tracked Hashes for {target_name}:**\n📊 Total Tracked: `{len(user_docs)}`\n\n"
+    text = (
+        f"👤 <b>Tracked Hashes for {target_name}:</b>\n"
+        f"📊 <b>Total Tracked:</b> <code>{len(user_docs)}</code>\n"
+        f"<i>💡 Tap any hash below to copy it instantly.</i>\n\n"
+    )
     for d in user_docs:
         h = d.get("hash", "")
         nick = d.get("nickname", "")
-        nick_str = f" — Nick: *{nick}*" if nick else ""
-        text += f"• `{h}`{nick_str}\n"
+        nick_str = f" — Nick: <i>{html.escape(nick)}</i>" if nick else ""
+        text += f"• <code>{html.escape(h)}</code>{nick_str}\n"
 
     if len(text) > 3800:
         lines = text.split("\n")
         cur = ""
         for line in lines:
             if len(cur) + len(line) + 1 > 3800:
-                await event.reply(cur, parse_mode="md")
+                await event.reply(cur, parse_mode="html")
                 cur = line + "\n"
             else:
                 cur += line + "\n"
         if cur:
-            await event.reply(cur, parse_mode="md")
+            await event.reply(cur, parse_mode="html")
     else:
-        await event.reply(text, parse_mode="md")
+        await event.reply(text, parse_mode="html")
 
 # =========================
 # 📡 ULTRA-FAST CHANNEL LISTENER
